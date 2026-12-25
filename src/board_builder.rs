@@ -1,6 +1,6 @@
 use crate::board::Board;
-use crate::castle_rights::CastleRights;
-use crate::color::Color;
+use crate::castle_rights::{CastleFiles, CastleRights, CASTLE_SIDES};
+use crate::color::{Color, ALL_COLORS};
 use crate::error::Error;
 use crate::file::{File, ALL_FILES};
 use crate::piece::Piece;
@@ -52,6 +52,7 @@ pub struct BoardBuilder {
     pieces: [Option<(Piece, Color)>; 64],
     side_to_move: Color,
     castle_rights: [CastleRights; 2],
+    castle_files: [CastleFiles; 2],
     en_passant: Option<File>,
 }
 
@@ -80,6 +81,7 @@ impl BoardBuilder {
             pieces: [None; 64],
             side_to_move: Color::White,
             castle_rights: [CastleRights::NoRights, CastleRights::NoRights],
+            castle_files: [CastleFiles::STANDARD; 2],
             en_passant: None,
         }
     }
@@ -115,6 +117,7 @@ impl BoardBuilder {
             pieces: [None; 64],
             side_to_move: side_to_move,
             castle_rights: [white_castle_rights, black_castle_rights],
+            castle_files: [CastleFiles::STANDARD; 2],
             en_passant: en_passant,
         };
 
@@ -147,6 +150,23 @@ impl BoardBuilder {
     /// ```
     pub fn get_castle_rights(&self, color: Color) -> CastleRights {
         self.castle_rights[color.to_index()]
+    }
+
+    /// Get the file of the rook that a player can castle with on a side (`KingSide` or
+    /// `QueenSide`), if they have the right to
+    ///
+    /// ```
+    /// use chess::{BoardBuilder, Board, CastleRights, Color, File};
+    ///
+    /// let bb: BoardBuilder = Board::default().into();
+    /// assert_eq!(bb.get_castle_rook(Color::White, CastleRights::KingSide), Some(File::H));
+    /// ```
+    pub fn get_castle_rook(&self, color: Color, side: CastleRights) -> Option<File> {
+        if self.get_castle_rights(color).has_side(side) {
+            Some(self.castle_files[color.to_index()].get(side))
+        } else {
+            None
+        }
     }
 
     /// Get the current en_passant square
@@ -203,6 +223,110 @@ impl BoardBuilder {
     ) -> &'a mut Self {
         self.castle_rights[color.to_index()] = castle_rights;
         self
+    }
+
+    /// Give a player the right to castle on a side (`KingSide` or `QueenSide`) with the rook on
+    /// `file`.  Only Chess960 positions need this: `castle_rights` assumes the rooks of standard
+    /// chess.
+    ///
+    /// This function can be used on self directly or in a builder pattern.
+    ///
+    /// ```
+    /// use chess::{BoardBuilder, Board, CastleRights, Color, File, Piece, Square};
+    /// use std::convert::TryInto;
+    ///
+    /// # use chess::Error;
+    /// # fn main() -> Result<(), Error> {
+    /// let board: Board = BoardBuilder::new()
+    ///     .piece(Square::B1, Piece::King, Color::White)
+    ///     .piece(Square::F1, Piece::Rook, Color::White)
+    ///     .piece(Square::A8, Piece::King, Color::Black)
+    ///     .castle_rook(Color::White, CastleRights::KingSide, File::F)
+    ///     .try_into()?;
+    /// assert_eq!(board.castle_rook(Color::White, CastleRights::KingSide), Some(Square::F1));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn castle_rook<'a>(
+        &'a mut self,
+        color: Color,
+        side: CastleRights,
+        file: File,
+    ) -> &'a mut Self {
+        let rights = &mut self.castle_rights[color.to_index()];
+        *rights = rights.add(side);
+        self.castle_files[color.to_index()].set(side, file);
+        self
+    }
+
+    /// The files where a player has this piece on their back rank, from A to H.
+    fn back_rank_files<'a>(
+        &'a self,
+        piece: Piece,
+        color: Color,
+    ) -> impl Iterator<Item = File> + 'a {
+        let rank = color.to_my_backrank();
+        ALL_FILES
+            .iter()
+            .map(|file| *file)
+            .filter(move |file| self[Square::make_square(rank, *file)] == Some((piece, color)))
+    }
+
+    /// The rook that "K" or "Q" stands for in a FEN: the outermost one on that side of the king.
+    fn outermost_rook(&self, color: Color, side: CastleRights) -> Option<File> {
+        let king = self.back_rank_files(Piece::King, color).next()?;
+        let mut rooks = self.back_rank_files(Piece::Rook, color);
+        if side == CastleRights::KingSide {
+            rooks.filter(|rook| *rook > king).last()
+        } else {
+            rooks.find(|rook| *rook < king)
+        }
+    }
+
+    /// Read a letter of the castling field of a FEN: on which side, and with which rook?
+    ///  * "K" and "Q" stand for the outermost rook on that side (standard FEN and X-FEN).
+    ///  * "A" to "H" stand for the rook on that file (Shredder-FEN, and X-FEN if the rook is not
+    ///    the outermost one).
+    fn parse_castle(&self, letter: char, color: Color) -> Option<(CastleRights, File)> {
+        match letter.to_ascii_uppercase() {
+            'K' => {
+                let side = CastleRights::KingSide;
+                Some((side, self.outermost_rook(color, side).unwrap_or(File::H)))
+            }
+            'Q' => {
+                let side = CastleRights::QueenSide;
+                Some((side, self.outermost_rook(color, side).unwrap_or(File::A)))
+            }
+            letter @ 'A'..='H' => {
+                let king = self.back_rank_files(Piece::King, color).next()?;
+                let file = File::from_index(letter as usize - 'A' as usize);
+                if file > king {
+                    Some((CastleRights::KingSide, file))
+                } else {
+                    Some((CastleRights::QueenSide, file))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Write a letter of the castling field of a FEN, as `parse_castle` reads it.
+    fn castle_letter(&self, color: Color, side: CastleRights, file: File) -> char {
+        let letter = if self
+            .outermost_rook(color, side)
+            .map_or(false, |rook| rook != file)
+        {
+            (b'A' + file.to_index() as u8) as char
+        } else if side == CastleRights::KingSide {
+            'K'
+        } else {
+            'Q'
+        };
+        if color == Color::White {
+            letter
+        } else {
+            letter.to_ascii_lowercase()
+        }
     }
 
     /// Set a piece on a square.
@@ -312,16 +436,13 @@ impl fmt::Display for BoardBuilder {
             write!(f, "b ")?;
         }
 
-        write!(
-            f,
-            "{}",
-            self.castle_rights[Color::White.to_index()].to_string(Color::White)
-        )?;
-        write!(
-            f,
-            "{}",
-            self.castle_rights[Color::Black.to_index()].to_string(Color::Black)
-        )?;
+        for color in ALL_COLORS.iter() {
+            for side in CASTLE_SIDES.iter() {
+                if let Some(file) = self.get_castle_rook(*color, *side) {
+                    write!(f, "{}", self.castle_letter(*color, *side, file))?;
+                }
+            }
+        }
         if self.castle_rights[0] == CastleRights::NoRights
             && self.castle_rights[1] == CastleRights::NoRights
         {
@@ -452,24 +573,23 @@ impl FromStr for BoardBuilder {
             }
         }
 
-        if castles.contains("K") && castles.contains("Q") {
-            fen.castle_rights[Color::White.to_index()] = CastleRights::Both;
-        } else if castles.contains("K") {
-            fen.castle_rights[Color::White.to_index()] = CastleRights::KingSide;
-        } else if castles.contains("Q") {
-            fen.castle_rights[Color::White.to_index()] = CastleRights::QueenSide;
-        } else {
-            fen.castle_rights[Color::White.to_index()] = CastleRights::NoRights;
-        }
-
-        if castles.contains("k") && castles.contains("q") {
-            fen.castle_rights[Color::Black.to_index()] = CastleRights::Both;
-        } else if castles.contains("k") {
-            fen.castle_rights[Color::Black.to_index()] = CastleRights::KingSide;
-        } else if castles.contains("q") {
-            fen.castle_rights[Color::Black.to_index()] = CastleRights::QueenSide;
-        } else {
-            fen.castle_rights[Color::Black.to_index()] = CastleRights::NoRights;
+        for letter in castles.chars().filter(|c| *c != '-') {
+            let color = if letter.is_ascii_uppercase() {
+                Color::White
+            } else {
+                Color::Black
+            };
+            let (side, file) = fen.parse_castle(letter, color).ok_or(Error::InvalidFen {
+                fen: value.to_string(),
+            })?;
+            // a player cannot castle with two different rooks on the same side
+            let previous = fen.get_castle_rook(color, side);
+            if previous.is_some() && previous != Some(file) {
+                return Err(Error::InvalidFen {
+                    fen: value.to_string(),
+                });
+            }
+            fen = fen.castle_rook(color, side, file);
         }
 
         if let Ok(sq) = Square::from_str(&ep) {
@@ -490,13 +610,21 @@ impl From<&Board> for BoardBuilder {
             }
         }
 
-        BoardBuilder::setup(
+        let mut fen = BoardBuilder::setup(
             &pieces,
             board.side_to_move(),
-            board.castle_rights(Color::White),
-            board.castle_rights(Color::Black),
+            CastleRights::NoRights,
+            CastleRights::NoRights,
             board.en_passant().map(|sq| sq.get_file()),
-        )
+        );
+        for color in ALL_COLORS.iter() {
+            for side in CASTLE_SIDES.iter() {
+                if let Some(rook) = board.castle_rook(*color, *side) {
+                    fen.castle_rook(*color, *side, rook.get_file());
+                }
+            }
+        }
+        fen
     }
 }
 

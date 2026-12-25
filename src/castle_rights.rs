@@ -28,6 +28,9 @@ pub const ALL_CASTLE_RIGHTS: [CastleRights; NUM_CASTLE_RIGHTS] = [
     CastleRights::Both,
 ];
 
+/// The two sides a player can castle on.
+pub const CASTLE_SIDES: [CastleRights; 2] = [CastleRights::KingSide, CastleRights::QueenSide];
+
 const CASTLES_PER_SQUARE: [[u8; 64]; 2] = [
     [
         2, 0, 0, 0, 3, 0, 0, 1, // 1
@@ -62,6 +65,16 @@ impl CastleRights {
         self.to_index() & 2 == 2
     }
 
+    /// Can I castle on this side (`KingSide` or `QueenSide`)?
+    #[inline]
+    pub fn has_side(&self, side: CastleRights) -> bool {
+        match side {
+            CastleRights::KingSide => self.has_kingside(),
+            CastleRights::QueenSide => self.has_queenside(),
+            _ => false,
+        }
+    }
+
     pub fn square_to_castle_rights(color: Color, sq: Square) -> CastleRights {
         CastleRights::from_index(unsafe {
             *CASTLES_PER_SQUARE
@@ -70,12 +83,14 @@ impl CastleRights {
         } as usize)
     }
 
-    /// What squares need to be empty to castle kingside?
+    /// What squares need to be empty to castle kingside in standard chess?
+    /// (See `Castle::path` for Chess960.)
     pub fn kingside_squares(&self, color: Color) -> BitBoard {
         unsafe { *KINGSIDE_CASTLE_SQUARES.get_unchecked(color.to_index()) }
     }
 
-    /// What squares need to be empty to castle queenside?
+    /// What squares need to be empty to castle queenside in standard chess?
+    /// (See `Castle::path` for Chess960.)
     pub fn queenside_squares(&self, color: Color) -> BitBoard {
         unsafe { *QUEENSIDE_CASTLE_SQUARES.get_unchecked(color.to_index()) }
     }
@@ -106,7 +121,8 @@ impl CastleRights {
         }
     }
 
-    /// Which rooks can we "guarantee" we haven't moved yet?
+    /// Which rooks can we "guarantee" we haven't moved yet, in standard chess?
+    /// (See `Board::castle_rook` for Chess960.)
     pub fn unmoved_rooks(&self, color: Color) -> BitBoard {
         match *self {
             CastleRights::NoRights => EMPTY,
@@ -150,6 +166,44 @@ impl CastleRights {
             File::A => CastleRights::QueenSide,
             File::H => CastleRights::KingSide,
             _ => CastleRights::NoRights,
+        }
+    }
+}
+
+/// Which rooks a player castles with, by file: H and A in standard chess, any two files around the
+/// king in Chess960.
+///
+/// The file only means something while the player has the right to castle on that side.  Without
+/// the right it is always the standard one, so that equal positions compare equal.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CastleFiles {
+    kingside: File,
+    queenside: File,
+}
+
+impl CastleFiles {
+    pub(crate) const STANDARD: CastleFiles = CastleFiles {
+        kingside: File::H,
+        queenside: File::A,
+    };
+
+    /// The file of the rook on a side (`KingSide` or `QueenSide`).
+    #[inline]
+    pub(crate) fn get(&self, side: CastleRights) -> File {
+        if side == CastleRights::KingSide {
+            self.kingside
+        } else {
+            self.queenside
+        }
+    }
+
+    /// Set the file of the rook on a side (`KingSide` or `QueenSide`).
+    #[inline]
+    pub(crate) fn set(&mut self, side: CastleRights, file: File) {
+        if side == CastleRights::KingSide {
+            self.kingside = file;
+        } else {
+            self.queenside = file;
         }
     }
 }

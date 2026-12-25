@@ -136,6 +136,12 @@ There is more to chess than just what is on the board.  The `Game` object keeps 
   );
 ```
 
+### Chess960
+
+Chess960 positions work like any other.  Their castling rights can be given in X-FEN (`KQkq`) or Shredder-FEN (`HAha`).
+
+A castle that does not exist in standard chess is a `ChessMove` of the king onto its own rook, for example `g1h1`.  Use `board.castle_of(chess_move)` to know where the king and the rook land.
+
 ## Compile-time Options
 
 When compiling, I definitely recommend using RUSTFLAGS="-C target-cpu=native", specifically to gain access to the popcnt and ctzl instruction available on almost all modern CPUs.  This is used internally to figure out how many pieces are on a bitboard, and what square a piece is on respectively.  Because of the type system used here, these tasks become literally a single instruction.  Additionally, BMI2 is enabled on machines with the instructions by using this flag.

@@ -1,14 +1,15 @@
 use crate::bitboard::{BitBoard, EMPTY};
 use crate::board_builder::BoardBuilder;
-use crate::castle_rights::CastleRights;
+use crate::castle::Castle;
+use crate::castle_rights::{CastleFiles, CastleRights, CASTLE_SIDES};
 use crate::chess_move::ChessMove;
 use crate::color::{Color, ALL_COLORS, NUM_COLORS};
 use crate::error::Error;
 use crate::file::File;
 use crate::magic::{
-    between, get_adjacent_files, get_bishop_rays, get_castle_moves, get_file, get_king_moves,
-    get_knight_moves, get_pawn_attacks, get_pawn_dest_double_moves, get_pawn_source_double_moves,
-    get_rank, get_rook_rays,
+    between, get_adjacent_files, get_bishop_rays, get_king_moves, get_knight_moves,
+    get_pawn_attacks, get_pawn_dest_double_moves, get_pawn_source_double_moves, get_rank,
+    get_rook_rays,
 };
 use crate::movegen::*;
 use crate::piece::{Piece, ALL_PIECES, NUM_PIECES};
@@ -28,6 +29,7 @@ pub struct Board {
     combined: BitBoard,
     side_to_move: Color,
     castle_rights: [CastleRights; NUM_COLORS],
+    castle_files: [CastleFiles; NUM_COLORS],
     pinned: BitBoard,
     checkers: BitBoard,
     hash: u64,
@@ -67,6 +69,7 @@ impl Board {
             combined: EMPTY,
             side_to_move: Color::White,
             castle_rights: [CastleRights::NoRights; NUM_COLORS],
+            castle_files: [CastleFiles::STANDARD; NUM_COLORS],
             pinned: EMPTY,
             checkers: EMPTY,
             hash: 0,
@@ -316,6 +319,103 @@ impl Board {
         unsafe {
             *self.castle_rights.get_unchecked_mut(color.to_index()) =
                 self.castle_rights(color).remove(remove);
+        }
+        for side in CASTLE_SIDES.iter() {
+            if remove.has_side(*side) {
+                self.castle_files[color.to_index()].set(*side, CastleFiles::STANDARD.get(*side));
+            }
+        }
+    }
+
+    /// The square of the rook that a player can castle with on a side (`KingSide` or `QueenSide`),
+    /// if they still have the right to.
+    ///
+    /// ```
+    /// use chess::{Board, CastleRights, Color, Square};
+    /// use std::str::FromStr;
+    ///
+    /// let board = Board::default();
+    /// assert_eq!(board.castle_rook(Color::White, CastleRights::KingSide), Some(Square::H1));
+    ///
+    /// // A Chess960 starting position
+    /// let board = Board::from_str("bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1")
+    ///     .expect("Valid FEN");
+    /// assert_eq!(board.castle_rook(Color::White, CastleRights::QueenSide), Some(Square::F1));
+    /// ```
+    #[inline]
+    pub fn castle_rook(&self, color: Color, side: CastleRights) -> Option<Square> {
+        if self.castle_rights(color).has_side(side) {
+            let file = self.castle_files[color.to_index()].get(side);
+            Some(Square::make_square(color.to_my_backrank(), file))
+        } else {
+            None
+        }
+    }
+
+    /// The castle of a player on a side (`KingSide` or `QueenSide`), if they still have the right to
+    /// it.  Note: this does not say that it is legal in this position.
+    ///
+    /// ```
+    /// use chess::{Board, CastleRights, Color, Square};
+    ///
+    /// let castle = Board::default().castle(Color::Black, CastleRights::QueenSide).unwrap();
+    /// assert_eq!((castle.king_from, castle.king_to), (Square::E8, Square::C8));
+    /// assert_eq!((castle.rook_from, castle.rook_to), (Square::A8, Square::D8));
+    /// ```
+    #[inline]
+    pub fn castle(&self, color: Color, side: CastleRights) -> Option<Castle> {
+        self.castle_rook(color, side)
+            .map(|rook| Castle::new(self.king_square(color), rook))
+    }
+
+    /// If a move of the side to move is a castle, which one is it?
+    ///
+    /// ```
+    /// use chess::{Board, ChessMove, Square};
+    /// use std::str::FromStr;
+    ///
+    /// // A Chess960 castle moves the king onto its own rook.  Here the king stays on G1.
+    /// let board = Board::from_str("4k3/8/8/8/8/8/8/6KR w H - 0 1").expect("Valid FEN");
+    /// let castle = board.castle_of(ChessMove::new(Square::G1, Square::H1, None)).unwrap();
+    /// assert_eq!((castle.king_to, castle.rook_to), (Square::G1, Square::F1));
+    /// assert_eq!(board.castle_of(ChessMove::new(Square::G1, Square::F1, None)), None);
+    /// ```
+    #[inline]
+    pub fn castle_of(&self, m: ChessMove) -> Option<Castle> {
+        let color = self.side_to_move;
+        if self.castle_rights(color) == CastleRights::NoRights {
+            return None;
+        }
+        CASTLE_SIDES
+            .iter()
+            .filter_map(|side| self.castle(color, *side))
+            .find(|castle| castle.chess_move() == m)
+    }
+
+    /// Give a player the right to castle on a side with the rook on `file`.
+    fn add_castle(&mut self, color: Color, side: CastleRights, file: File) {
+        #[allow(deprecated)]
+        self.add_castle_rights(color, side);
+        self.castle_files[color.to_index()].set(side, file);
+    }
+
+    /// Remove the castle rights that a move of the piece `moved` loses.  I lose mine by moving my
+    /// king or a castling rook, and my opponent loses theirs if I capture a castling rook.
+    #[inline]
+    fn update_castle_rights(&mut self, moved: Piece, source: Square, dest: Square) {
+        if self.castle_rights == [CastleRights::NoRights; NUM_COLORS] {
+            return;
+        }
+
+        let me = self.side_to_move;
+        #[allow(deprecated)]
+        for side in CASTLE_SIDES.iter() {
+            if moved == Piece::King || self.castle_rook(me, *side) == Some(source) {
+                self.remove_castle_rights(me, *side);
+            }
+            if self.castle_rook(!me, *side) == Some(dest) {
+                self.remove_castle_rights(!me, *side);
+            }
         }
     }
 
@@ -647,25 +747,22 @@ impl Board {
         // for each color, verify that, if they have castle rights, that they haven't moved their
         // rooks or king
         for color in ALL_COLORS.iter() {
-            // get the castle rights
-            let castle_rights = self.castle_rights(*color);
-
-            // the castle rights object will tell us which rooks shouldn't have moved yet.
-            // verify there are rooks on all those squares
-            if castle_rights.unmoved_rooks(*color)
-                & self.pieces(Piece::Rook)
-                & self.color_combined(*color)
-                != castle_rights.unmoved_rooks(*color)
-            {
-                return false;
-            }
-            // if we have castle rights, make sure we have a king on the (E, {1,8}) square,
-            // depending on the color
-            if castle_rights != CastleRights::NoRights {
-                if self.pieces(Piece::King) & self.color_combined(*color)
-                    != get_file(File::E) & get_rank(color.to_my_backrank())
-                {
-                    return false;
+            for side in CASTLE_SIDES.iter() {
+                if let Some(rook) = self.castle_rook(*color, *side) {
+                    // there must be a rook on that square
+                    if self.piece_on(rook) != Some(Piece::Rook)
+                        || self.color_on(rook) != Some(*color)
+                    {
+                        return false;
+                    }
+                    // the king must be on its back rank, with the rook on the correct side of it
+                    let king = self.king_square(*color);
+                    let rook_is_kingside = rook.get_file() > king.get_file();
+                    if king.get_rank() != color.to_my_backrank()
+                        || rook_is_kingside != (*side == CastleRights::KingSide)
+                    {
+                        return false;
+                    }
                 }
             }
         }
@@ -701,6 +798,28 @@ impl Board {
             } else {
                 0
             }
+            ^ self.castle_files_hash()
+    }
+
+    /// Get a hash of which rooks can castle.  Always 0 in standard chess.
+    ///
+    /// This borrows the random numbers of the pawns on the back ranks, where there is never a pawn.
+    #[inline]
+    fn castle_files_hash(&self) -> u64 {
+        let mut hash = 0;
+        if self.castle_files == [CastleFiles::STANDARD; NUM_COLORS] {
+            return hash;
+        }
+        for color in ALL_COLORS.iter() {
+            for side in CASTLE_SIDES.iter() {
+                let file = self.castle_files[color.to_index()].get(*side);
+                if file != CastleFiles::STANDARD.get(*side) {
+                    let rook = Square::make_square(color.to_my_backrank(), file);
+                    hash ^= Zobrist::piece(Piece::Pawn, rook, *color);
+                }
+            }
+        }
+        hash
     }
 
     /// Get a pawn hash of the board (a hash that only changes on color change and pawn moves).
@@ -862,116 +981,7 @@ impl Board {
     #[inline]
     pub fn make_move_new(&self, m: ChessMove) -> Board {
         let mut result = *self;
-        result.remove_ep();
-        result.checkers = EMPTY;
-        result.pinned = EMPTY;
-        let source = m.get_source();
-        let dest = m.get_dest();
-
-        let source_bb = BitBoard::from_square(source);
-        let dest_bb = BitBoard::from_square(dest);
-        let move_bb = source_bb ^ dest_bb;
-        let moved = self.piece_on(source).unwrap();
-
-        result.xor(moved, source_bb, self.side_to_move);
-        result.xor(moved, dest_bb, self.side_to_move);
-        if let Some(captured) = self.piece_on(dest) {
-            result.xor(captured, dest_bb, !self.side_to_move);
-        }
-
-        #[allow(deprecated)]
-        result.remove_their_castle_rights(CastleRights::square_to_castle_rights(
-            !self.side_to_move,
-            dest,
-        ));
-
-        #[allow(deprecated)]
-        result.remove_my_castle_rights(CastleRights::square_to_castle_rights(
-            self.side_to_move,
-            source,
-        ));
-
-        let opp_king = result.pieces(Piece::King) & result.color_combined(!result.side_to_move);
-
-        let castles = moved == Piece::King && (move_bb & get_castle_moves()) == move_bb;
-
-        let ksq = opp_king.to_square();
-
-        const CASTLE_ROOK_START: [File; 8] = [
-            File::A,
-            File::A,
-            File::A,
-            File::A,
-            File::H,
-            File::H,
-            File::H,
-            File::H,
-        ];
-        const CASTLE_ROOK_END: [File; 8] = [
-            File::D,
-            File::D,
-            File::D,
-            File::D,
-            File::F,
-            File::F,
-            File::F,
-            File::F,
-        ];
-
-        if moved == Piece::Knight {
-            result.checkers ^= get_knight_moves(ksq) & dest_bb;
-        } else if moved == Piece::Pawn {
-            if let Some(Piece::Knight) = m.get_promotion() {
-                result.xor(Piece::Pawn, dest_bb, self.side_to_move);
-                result.xor(Piece::Knight, dest_bb, self.side_to_move);
-                result.checkers ^= get_knight_moves(ksq) & dest_bb;
-            } else if let Some(promotion) = m.get_promotion() {
-                result.xor(Piece::Pawn, dest_bb, self.side_to_move);
-                result.xor(promotion, dest_bb, self.side_to_move);
-            } else if (source_bb & get_pawn_source_double_moves()) != EMPTY
-                && (dest_bb & get_pawn_dest_double_moves()) != EMPTY
-            {
-                result.set_ep(dest);
-                result.checkers ^= get_pawn_attacks(ksq, !result.side_to_move, dest_bb);
-            } else if Some(dest.ubackward(self.side_to_move)) == self.en_passant {
-                result.xor(
-                    Piece::Pawn,
-                    BitBoard::from_square(dest.ubackward(self.side_to_move)),
-                    !self.side_to_move,
-                );
-                result.checkers ^= get_pawn_attacks(ksq, !result.side_to_move, dest_bb);
-            } else {
-                result.checkers ^= get_pawn_attacks(ksq, !result.side_to_move, dest_bb);
-            }
-        } else if castles {
-            let my_backrank = self.side_to_move.to_my_backrank();
-            let index = dest.get_file().to_index();
-            let start = BitBoard::set(my_backrank, unsafe {
-                *CASTLE_ROOK_START.get_unchecked(index)
-            });
-            let end = BitBoard::set(my_backrank, unsafe {
-                *CASTLE_ROOK_END.get_unchecked(index)
-            });
-            result.xor(Piece::Rook, start, self.side_to_move);
-            result.xor(Piece::Rook, end, self.side_to_move);
-        }
-        // now, lets see if we're in check or pinned
-        let attackers = result.color_combined(result.side_to_move)
-            & ((get_bishop_rays(ksq)
-                & (result.pieces(Piece::Bishop) | result.pieces(Piece::Queen)))
-                | (get_rook_rays(ksq)
-                    & (result.pieces(Piece::Rook) | result.pieces(Piece::Queen))));
-
-        for sq in attackers {
-            let between = between(sq, ksq) & result.combined();
-            if between == EMPTY {
-                result.checkers ^= BitBoard::from_square(sq);
-            } else if between.popcnt() == 1 {
-                result.pinned ^= between;
-            }
-        }
-
-        result.side_to_move = !result.side_to_move;
+        self.make_move(m, &mut result);
         result
     }
 
@@ -1002,53 +1012,35 @@ impl Board {
 
         let source_bb = BitBoard::from_square(source);
         let dest_bb = BitBoard::from_square(dest);
-        let move_bb = source_bb ^ dest_bb;
         let moved = self.piece_on(source).unwrap();
 
-        result.xor(moved, source_bb, self.side_to_move);
-        result.xor(moved, dest_bb, self.side_to_move);
-        if let Some(captured) = self.piece_on(dest) {
-            result.xor(captured, dest_bb, !self.side_to_move);
+        let castle = if moved == Piece::King {
+            self.castle_of(m)
+        } else {
+            None
+        };
+
+        if let Some(castle) = castle {
+            // Take both pieces off the board, then put them back.  This works even if one lands
+            // where the other one was, or where it already is.
+            let color = self.side_to_move;
+            result.xor(Piece::King, BitBoard::from_square(castle.king_from), color);
+            result.xor(Piece::Rook, BitBoard::from_square(castle.rook_from), color);
+            result.xor(Piece::King, BitBoard::from_square(castle.king_to), color);
+            result.xor(Piece::Rook, BitBoard::from_square(castle.rook_to), color);
+        } else {
+            result.xor(moved, source_bb, self.side_to_move);
+            result.xor(moved, dest_bb, self.side_to_move);
+            if let Some(captured) = self.piece_on(dest) {
+                result.xor(captured, dest_bb, !self.side_to_move);
+            }
         }
 
-        #[allow(deprecated)]
-        result.remove_their_castle_rights(CastleRights::square_to_castle_rights(
-            !self.side_to_move,
-            dest,
-        ));
-
-        #[allow(deprecated)]
-        result.remove_my_castle_rights(CastleRights::square_to_castle_rights(
-            self.side_to_move,
-            source,
-        ));
+        result.update_castle_rights(moved, source, dest);
 
         let opp_king = result.pieces(Piece::King) & result.color_combined(!result.side_to_move);
 
-        let castles = moved == Piece::King && (move_bb & get_castle_moves()) == move_bb;
-
         let ksq = opp_king.to_square();
-
-        const CASTLE_ROOK_START: [File; 8] = [
-            File::A,
-            File::A,
-            File::A,
-            File::A,
-            File::H,
-            File::H,
-            File::H,
-            File::H,
-        ];
-        const CASTLE_ROOK_END: [File; 8] = [
-            File::D,
-            File::D,
-            File::D,
-            File::D,
-            File::F,
-            File::F,
-            File::F,
-            File::F,
-        ];
 
         if moved == Piece::Knight {
             result.checkers ^= get_knight_moves(ksq) & dest_bb;
@@ -1075,17 +1067,6 @@ impl Board {
             } else {
                 result.checkers ^= get_pawn_attacks(ksq, !result.side_to_move, dest_bb);
             }
-        } else if castles {
-            let my_backrank = self.side_to_move.to_my_backrank();
-            let index = dest.get_file().to_index();
-            let start = BitBoard::set(my_backrank, unsafe {
-                *CASTLE_ROOK_START.get_unchecked(index)
-            });
-            let end = BitBoard::set(my_backrank, unsafe {
-                *CASTLE_ROOK_END.get_unchecked(index)
-            });
-            result.xor(Piece::Rook, start, self.side_to_move);
-            result.xor(Piece::Rook, end, self.side_to_move);
         }
         // now, lets see if we're in check or pinned
         let attackers = result.color_combined(result.side_to_move)
@@ -1177,10 +1158,13 @@ impl TryFrom<&BoardBuilder> for Board {
             board.side_to_move = !board.side_to_move;
         }
 
-        #[allow(deprecated)]
-        board.add_castle_rights(Color::White, fen.get_castle_rights(Color::White));
-        #[allow(deprecated)]
-        board.add_castle_rights(Color::Black, fen.get_castle_rights(Color::Black));
+        for color in ALL_COLORS.iter() {
+            for side in CASTLE_SIDES.iter() {
+                if let Some(file) = fen.get_castle_rook(*color, *side) {
+                    board.add_castle(*color, *side, file);
+                }
+            }
+        }
 
         board.update_pin_info();
 

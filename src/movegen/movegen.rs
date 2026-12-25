@@ -1,7 +1,6 @@
 use crate::bitboard::{BitBoard, EMPTY};
 use crate::board::Board;
 use crate::chess_move::ChessMove;
-use crate::magic::between;
 use crate::movegen::piece_type::*;
 use crate::piece::{Piece, NUM_PROMOTION_PIECES, PROMOTION_PIECES};
 use crate::square::Square;
@@ -202,14 +201,8 @@ impl MoveGen {
                 }
             }
             Piece::King => {
-                let bb = between(chess_move.get_source(), chess_move.get_dest());
-                if bb.popcnt() == 1 {
-                    // castles
-                    if !KingType::legal_king_move(board, bb.to_square()) {
-                        false
-                    } else {
-                        KingType::legal_king_move(board, chess_move.get_dest())
-                    }
+                if let Some(castle) = board.castle_of(chess_move) {
+                    KingType::legal_castle(board, &castle)
                 } else {
                     KingType::legal_king_move(board, chess_move.get_dest())
                 }
@@ -353,6 +346,16 @@ fn movegen_perft_test(fen: String, depth: usize, result: usize) {
 
     assert_eq!(MoveGen::movegen_perft_test(&board, depth), result);
     assert_eq!(MoveGen::movegen_perft_test_piecewise(&board, depth), result);
+}
+
+#[test]
+fn movegen_perft_chess960() {
+    // the first position of the usual Chess960 perft suite
+    movegen_perft_test(
+        "bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9".to_owned(),
+        5,
+        8146062,
+    );
 }
 
 #[test]
