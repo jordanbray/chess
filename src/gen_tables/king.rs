@@ -4,7 +4,7 @@ use std::io::Write;
 use crate::bitboard::{BitBoard, EMPTY};
 use crate::color::ALL_COLORS;
 use crate::file::File as ChessFile;
-use crate::square::{Square, ALL_SQUARES};
+use crate::square::ALL_SQUARES;
 
 // Given a square, what are the valid king moves?
 static mut KING_MOVES: [BitBoard; 64] = [EMPTY; 64];
@@ -56,15 +56,6 @@ fn gen_queenside_castle_squares() {
     }
 }
 
-fn gen_castle_moves() -> BitBoard {
-    BitBoard::from_square(Square::C1)
-        ^ BitBoard::from_square(Square::C8)
-        ^ BitBoard::from_square(Square::E1)
-        ^ BitBoard::from_square(Square::E8)
-        ^ BitBoard::from_square(Square::G1)
-        ^ BitBoard::from_square(Square::G8)
-}
-
 // Write the KING_MOVES array to the specified file.
 pub fn write_king_moves(f: &mut File) {
     write!(f, "const KING_MOVES: [BitBoard; 64] = [\n").unwrap();
@@ -94,11 +85,4 @@ pub fn write_king_moves(f: &mut File) {
         )
         .unwrap()
     };
-
-    write!(
-        f,
-        "const CASTLE_MOVES: BitBoard = BitBoard({});\n",
-        gen_castle_moves().0
-    )
-    .unwrap();
 }

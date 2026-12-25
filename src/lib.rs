@@ -27,6 +27,9 @@ pub use crate::bitboard::{BitBoard, EMPTY};
 mod cache_table;
 pub use crate::cache_table::*;
 
+mod castle;
+pub use crate::castle::Castle;
+
 mod castle_rights;
 pub use crate::castle_rights::*;
 

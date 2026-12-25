@@ -1,4 +1,5 @@
 use crate::board::Board;
+use crate::castle_rights::CastleRights;
 use crate::error::Error;
 use crate::file::File;
 use crate::movegen::MoveGen;
@@ -11,6 +12,9 @@ use std::fmt;
 use std::str::FromStr;
 
 /// Represent a ChessMove in memory
+///
+/// Castles are king moves: two squares in standard chess ("e1g1"), onto the castling rook in
+/// Chess960 ("g1h1").  See `Castle::chess_move`.
 #[derive(Clone, Copy, Eq, PartialOrd, PartialEq, Default, Debug, Hash)]
 pub struct ChessMove {
     source: Square,
@@ -61,20 +65,17 @@ impl ChessMove {
     pub fn from_san(board: &Board, move_text: &str) -> Result<ChessMove, Error> {
         // Castles first...
         if move_text == "O-O" || move_text == "O-O-O" {
-            let rank = board.side_to_move().to_my_backrank();
-            let source_file = File::E;
-            let dest_file = if move_text == "O-O" { File::G } else { File::C };
-
-            let m = ChessMove::new(
-                Square::make_square(rank, source_file),
-                Square::make_square(rank, dest_file),
-                None,
-            );
-            if MoveGen::new_legal(&board).any(|l| l == m) {
-                return Ok(m);
+            let side = if move_text == "O-O" {
+                CastleRights::KingSide
             } else {
-                return Err(Error::InvalidSanMove);
-            }
+                CastleRights::QueenSide
+            };
+
+            return board
+                .castle(board.side_to_move(), side)
+                .map(|castle| castle.chess_move())
+                .filter(|m| MoveGen::new_legal(&board).any(|l| l == *m))
+                .ok_or(Error::InvalidSanMove);
         }
 
         // forms of SAN moves
@@ -325,6 +326,11 @@ impl ChessMove {
         for m in &mut MoveGen::new_legal(board) {
             // check that the move has the properties specified
             if board.piece_on(m.get_source()) != Some(moving_piece) {
+                continue;
+            }
+
+            // a Chess960 castle, onto our own rook, is only ever written O-O or O-O-O
+            if board.color_on(m.get_dest()) == Some(board.side_to_move()) {
                 continue;
             }
 

@@ -1,5 +1,7 @@
 use crate::bitboard::{BitBoard, EMPTY};
 use crate::board::Board;
+use crate::castle::Castle;
+use crate::castle_rights::{CastleRights, CASTLE_SIDES};
 use crate::color::Color;
 use crate::movegen::{MoveList, SquareAndBitBoard};
 use crate::piece::Piece;
@@ -300,6 +302,33 @@ impl KingType {
             ^ (board.pieces(Piece::King) & board.color_combined(board.side_to_move()))
             | BitBoard::from_square(dest);
 
+        KingType::is_safe(board, dest, combined)
+    }
+
+    /// Is a particular castle legal, if the king is not in check?
+    /// It is iff:
+    ///  * the squares that the king and the rook cross or land on are empty.
+    ///  * the king is safe on every square it crosses, and where it lands.
+    ///  ** The rook has already moved when we check this.  In Chess960 it may have been shielding
+    ///     the king from a rook or queen on the back rank.
+    #[inline(always)]
+    pub fn legal_castle(board: &Board, castle: &Castle) -> bool {
+        if castle.path() & board.combined() != EMPTY {
+            return false;
+        }
+
+        let start =
+            BitBoard::from_square(castle.king_from) | BitBoard::from_square(castle.rook_from);
+        let combined = (board.combined() ^ start) | BitBoard::from_square(castle.rook_to);
+
+        castle
+            .king_path()
+            .all(|sq| KingType::is_safe(board, sq, combined))
+    }
+
+    /// Would my king be safe on `dest`, if the occupied squares were `combined`?
+    #[inline(always)]
+    fn is_safe(board: &Board, dest: Square, combined: BitBoard) -> bool {
         let mut attackers = EMPTY;
 
         let rooks = (board.pieces(Piece::Rook) | board.pieces(Piece::Queen))
@@ -362,36 +391,14 @@ impl PieceType for KingType {
             }
         }
 
-        // If we are not in check, we may be able to castle.
-        // We can do so iff:
-        //  * the `Board` structure says we can.
-        //  * the squares between my king and my rook are empty.
-        //  * no enemy pieces are attacking the squares between the king, and the kings
-        //    destination square.
-        //  ** This is determined by going to the left or right, and calling
-        //     'legal_king_move' for that square.
-        if !T::IN_CHECK {
-            if board.my_castle_rights().has_kingside()
-                && (combined & board.my_castle_rights().kingside_squares(color)) == EMPTY
-            {
-                let middle = ksq.uright();
-                let right = middle.uright();
-                if KingType::legal_king_move(board, middle)
-                    && KingType::legal_king_move(board, right)
-                {
-                    moves ^= BitBoard::from_square(right);
-                }
-            }
-
-            if board.my_castle_rights().has_queenside()
-                && (combined & board.my_castle_rights().queenside_squares(color)) == EMPTY
-            {
-                let middle = ksq.uleft();
-                let left = middle.uleft();
-                if KingType::legal_king_move(board, middle)
-                    && KingType::legal_king_move(board, left)
-                {
-                    moves ^= BitBoard::from_square(left);
+        // If we are not in check, we may be able to castle, on the sides where the `Board`
+        // structure says we still have the right to.
+        if !T::IN_CHECK && board.my_castle_rights() != CastleRights::NoRights {
+            for side in CASTLE_SIDES.iter() {
+                if let Some(castle) = board.castle(color, *side) {
+                    if KingType::legal_castle(board, &castle) {
+                        moves |= BitBoard::from_square(castle.chess_move().get_dest());
+                    }
                 }
             }
         }
